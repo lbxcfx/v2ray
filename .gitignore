@@ -1,0 +1,15 @@
+# 二进制与数据文件（由 setup.sh 自动下载）
+v2ray
+geoip.dat
+geosite.dat
+.download/
+
+# 含真实凭据的生成文件 —— 严禁提交
+config.json
+connection-info.txt
+vmess-link.txt
+client/
+
+# 运行产物
+server.log
+*.log
