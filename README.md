@@ -26,10 +26,15 @@
 
 ## 快速部署
 
+前提：域名 A 记录已指向服务器，云安全组放行 TCP 80、443。
+
 ```bash
 git clone https://github.com/lbxcfx/v2ray.git && cd v2ray
 
-# 一键：下载 core → 生成服务端/客户端配置 → 自检 → 输出 vmess:// 链接
+# 全一键：core + 配置 + systemd 常驻 + nginx 反代 + 伪网站 + Let's Encrypt 证书
+DOMAIN=your.domain bash setup.sh --with-nginx --with-service
+
+# 只装 V2Ray 与配置（Web 前端自己配）
 DOMAIN=your.domain bash setup.sh
 ```
 
@@ -45,7 +50,8 @@ DOMAIN=your.domain bash setup.sh
 
 ## nginx 反向代理（TLS 终结）
 
-站点配置模板（放 `/etc/nginx/sites-available/`，SNI 虚拟主机，可与其他站点共存）：
+> `setup.sh --with-nginx` 会自动完成本节 + 伪网站（`web/index.html`）+ certbot 证书。
+> 现成模板在 `nginx/v2ray-site.conf`（`__DOMAIN__` 等占位符自动替换），手动部署参考：
 
 ```nginx
 server {
@@ -89,10 +95,11 @@ sudo systemctl reload nginx
 
 ## systemd 常驻
 
-编辑 `v2ray.service` 中的路径与运行用户后：
+推荐直接 `bash setup.sh --with-service`（自动把 `v2ray.service` 模板中的
+`__BASE__`/`__USER__` 渲染为实际路径并启动）。手动方式：
 
 ```bash
-sudo cp v2ray.service /etc/systemd/system/v2ray.service
+sed -e "s|__BASE__|$(pwd)|g" -e "s|__USER__|$(id -un)|g" v2ray.service | sudo tee /etc/systemd/system/v2ray.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now v2ray
 journalctl -u v2ray -f          # 查看日志

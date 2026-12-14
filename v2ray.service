@@ -4,11 +4,11 @@ Documentation=https://toutyrater.github.io/
 After=network.target nss-lookup.target
 
 [Service]
-User=admin
+User=__USER__
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
-ExecStart=/home/admin/v2ray/v2ray run -config /home/admin/v2ray/config.json
+ExecStart=__BASE__/v2ray run -config __BASE__/config.json
 Restart=on-failure
 RestartPreventExitStatus=23
 LimitNPROC=10000

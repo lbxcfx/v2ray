@@ -11,10 +11,22 @@
 #   PORT=443 bash setup.sh              # 换端口
 #   DOMAIN=www.example.com bash setup.sh  # 生成 127.0.0.1 回环监听，
 #                                        # 由 Caddy/Nginx 在前面做 HTTPS+WebSocket 反代
+#   DOMAIN=xx bash setup.sh --with-nginx    # 再自动配好 nginx 反代+伪网站+certbot 证书
+#   DOMAIN=xx bash setup.sh --with-service  # 再自动安装并启动 systemd 常驻服务
+#   两个开关可叠加；需要 sudo（apt/systemctl）
 # =============================================================
 set -euo pipefail
 
 BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WITH_NGINX=0; WITH_SERVICE=0
+for a in "$@"; do
+  case "$a" in
+    --with-nginx)   WITH_NGINX=1 ;;
+    --with-service) WITH_SERVICE=1 ;;
+    *) echo "!! 未知参数: $a"; exit 1 ;;
+  esac
+done
+[ "$WITH_NGINX" = 1 ] && [ -z "${DOMAIN:-}" ] && { echo "!! --with-nginx 需要设置 DOMAIN"; exit 1; }
 DOMAIN="${DOMAIN:-}"
 PORT="${PORT:-12345}"
 WSPATH="${WSPATH:-/ray}"
@@ -197,11 +209,68 @@ vmess:// 链接（可直接导入各客户端 App）:
 $VMESS_LINK
 EOF
 
+# ---------- 9. 可选：systemd 常驻 ----------
+if [ "$WITH_SERVICE" = 1 ]; then
+  echo "==> 安装 systemd 服务（运行用户: $(id -un)）"
+  sed -e "s|__BASE__|$BASE|g" -e "s|__USER__|$(id -un)|g" "$BASE/v2ray.service" \
+    | sudo tee /etc/systemd/system/v2ray.service > /dev/null
+  sudo systemctl daemon-reload
+  sudo systemctl enable v2ray > /dev/null 2>&1 || true
+  sudo systemctl restart v2ray
+  sleep 1
+  if systemctl is-active --quiet v2ray; then
+    echo "==> v2ray.service 运行中，已设开机自启"
+  else
+    echo "!! 服务未起来，排查：journalctl -u v2ray -n 20"; exit 1
+  fi
+fi
+
+# ---------- 10. 可选：nginx 反代 + 伪网站 + certbot ----------
+if [ "$WITH_NGINX" = 1 ]; then
+  command -v nginx > /dev/null || { echo "!! 未检测到 nginx，尝试 apt 安装..."; sudo apt-get install -y nginx > /dev/null 2>&1 || { echo "!! nginx 安装失败，请手动安装后重跑"; exit 1; }; }
+  WEBROOT="${WEBROOT:-/srv/www}"
+  sudo mkdir -p "$WEBROOT"
+  sudo cp "$BASE/web/index.html" "$WEBROOT/index.html"
+
+  # 没有真证书时先放临时自签，certbot 成功后自动把路径改到 /etc/letsencrypt
+  LE_CERT="/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+  if [ -f "$LE_CERT" ]; then
+    CERT="$LE_CERT"; KEY="/etc/letsencrypt/live/$DOMAIN/privkey.pem"
+  else
+    sudo mkdir -p /etc/nginx/ssl
+    CERT="/etc/nginx/ssl/v2ray-selfsigned.crt"; KEY="/etc/nginx/ssl/v2ray-selfsigned.key"
+    sudo openssl req -x509 -nodes -newkey rsa:2048 -days 365 -keyout "$KEY" -out "$CERT" -subj "/CN=$DOMAIN" 2> /dev/null
+  fi
+
+  if [ -d /etc/nginx/sites-available ]; then
+    sed -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__WSPATH__|$WSPATH|g" -e "s|__PORT__|$PORT|g" \
+        -e "s|__WEBROOT__|$WEBROOT|g" -e "s|__CERT__|$CERT|g" -e "s|__KEY__|$KEY|g" \
+        "$BASE/nginx/v2ray-site.conf" | sudo tee /etc/nginx/sites-available/v2ray-ws > /dev/null
+    sudo ln -sf /etc/nginx/sites-available/v2ray-ws /etc/nginx/sites-enabled/v2ray-ws
+  else
+    echo "!! 该系统 nginx 无 sites-available 结构，请按 README 手动放置站点配置"; exit 1
+  fi
+  sudo nginx -t && sudo systemctl reload nginx
+  echo "==> nginx 就绪：$WSPATH → 127.0.0.1:$PORT，其余路径为伪站（$WEBROOT）"
+
+  command -v certbot > /dev/null || sudo apt-get install -y certbot python3-certbot-nginx > /dev/null 2>&1 || true
+  if command -v certbot > /dev/null; then
+    if sudo certbot --nginx -d "$DOMAIN" --noninteractive --agree-tos --register-unsafely-without-email 2>&1 \
+       | grep -qE "Successfully deployed|successfully enabled HTTPS|not yet due for renewal"; then
+      echo "==> Let's Encrypt 证书已部署（certbot.timer 自动续期）"
+    else
+      echo "!! certbot 未成功（检查域名解析与 80 端口），当前暂用自签证书，可稍后手动：sudo certbot --nginx -d $DOMAIN"
+    fi
+    sudo systemctl reload nginx 2> /dev/null || true
+  else
+    echo "!! certbot 不可用，请手动签发证书后重跑"
+  fi
+fi
+
 echo
 echo "================= 部署完成 ================="
 cat "$BASE/connection-info.txt"
 echo "============================================"
-echo "启动服务：  cd $BASE && ./v2ray run -config config.json"
-echo "后台运行：  见 README.md（systemd 单元：v2ray.service）"
-[ -n "$DOMAIN" ] && echo "别忘了：   给 $DOMAIN 配好 Caddy/Nginx 反代（README 里有现成片段），证书就绪后再切 443"
-echo "自测连通：  tcp.ping.pe 扫一下端口 $CLIENT_PORT，多国探测点都能连上说明 IP/端口没被封"
+[ "$WITH_SERVICE" = 1 ] || echo "启动服务：  cd $BASE && ./v2ray run -config config.json（常驻请加 --with-service）"
+[ "$WITH_NGINX" = 1 ] || [ -z "$DOMAIN" ] || echo "Web 前端：  自动配置请加 --with-nginx，或按 README 手配 nginx/Caddy"
+echo "自测连通：  tcp.ping.pe 扫端口 $CLIENT_PORT；浏览器打开 https://${DOMAIN:-$ADDR} 应见伪站"
