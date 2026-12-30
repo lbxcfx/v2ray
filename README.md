@@ -112,10 +112,109 @@ journalctl -u v2ray -f          # 查看日志
 | 地址 | 你的域名 |
 | 端口 | 443 |
 | UUID | setup.sh 生成（见 connection-info.txt） |
+| alterId | 0 |
+| 加密 | auto |
 | 传输协议 | WebSocket，路径 `/ray` |
-| TLS | 开启 |
+| TLS | 开启，SNI = 你的域名 |
 
 v2rayN / v2rayNG / Shadowrocket 直接导入 vmess:// 链接即可；Clash 系需手动填参数。
+
+### 手机端 Shadowrocket
+
+#### 方式 A：导入 vmess:// 链接（推荐，不用写 JSON）
+
+Shadowrocket → **配置** → 右上角 **+** → **创建配置** 后进入 **扫描 / 粘贴链接**，
+粘贴 `setup.sh` 输出的（或 `vmess-link.txt` 里的）完整一行：
+
+```
+vmess://eyJ2IjoiMiIsInBzIjoi...   ← base64 编码的 JSON，整行粘贴
+```
+
+App 会自动解出地址/端口/UUID/WS/TLS，生成一个节点，无需手填任何字段。
+
+#### 方式 B：导入 JSON 配置文件
+
+Shadowrocket 的「配置文件」导入要求的是**完整 config**（顶层带 `outbounds` 数组），
+把下面这份存成 `shadowrocket.json`，替换域名与 UUID 后导入即可：
+
+```json
+{
+  "loglevel": "warning",
+  "outbounds": [
+    {
+      "protocol": "vmess",
+      "tag": "v2ray-tls",
+      "settings": {
+        "vnext": [
+          {
+            "address": "your.domain",
+            "port": 443,
+            "users": [
+              {
+                "id": "替换为 setup.sh 生成的 UUID",
+                "alterId": 0,
+                "encryption": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "security": "tls",
+        "tlsSettings": { "serverName": "your.domain" },
+        "wsSettings": {
+          "path": "/ray",
+          "headers": { "Host": "your.domain" }
+        }
+      },
+      "mux": { "enabled": false }
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      { "type": "field", "outboundTag": "direct", "ip": ["geoip:private"] }
+    ]
+  }
+}
+```
+
+免传文件的办法：把它放进伪网站根目录（本方案是 `/srv/www/`），
+再在 Shadowrocket 的 **配置 → 新建 → 远程文件** 填 `https://your.domain/xxx.json`，
+复用已有的 443，不用额外开端口。
+
+#### 方式 C：手动新建场景
+
+**配置 → 新建场景**，类型选 **VMess**，逐项填：
+
+| 字段 | 值 |
+|---|---|
+| 地址 Address | 你的域名 |
+| 端口 Port | 443 |
+| UUID | setup.sh 生成的那一串 |
+| AlterId | 0 |
+| 加密 Protocol | auto |
+| Obfs | none |
+| 传输协议 Transfer-protocol | WebSocket |
+| Path | `/ray` |
+| Host | 你的域名 |
+| TLS | 开启 |
+| Peer-verification | 填你的域名（即 SNI） |
+
+#### 三个常见的坑
+
+1. **v2rayN 界面上显示的那一行不能直接导入。** 它印的是
+   `vmess://ws+tls:UUID-0@host:443/?...`，两处不可用：
+   - `ws+tls:` 不是标准 scheme，Shadowrocket 不识别；
+   - UUID 末尾的 `-0` 是 **alterId 串位**，多敲进去会导致鉴权失败。
+   可导入的只有 `vmess-link.txt` 里那行 base64，或用方式 C 手填。
+2. **VMess 和 Shadowsocks 的 JSON 结构不通用。** SS 的 outbound 用
+   `settings.servers[].{address,port,method,password}`；VMess 必须用
+   `settings.vnext[].users[].{id,alterId,encryption}` + `streamSettings`。
+   照抄 SS 模板改改字段名是连不上的。
+3. **裸的一个 outbound 对象导入不了。** 只贴 `{"settings":{...},"streamSettings":{...},"tag":"..."}`
+   这样单个对象 Shadowrocket 不认，必须外面套 `{"outbounds":[ ... ]}`。
 
 ## 排障与自检
 
@@ -124,6 +223,11 @@ v2rayN / v2rayNG / Shadowrocket 直接导入 vmess:// 链接即可；Clash 系�
 - **端口连通**：用 <https://tcp.ping.pe/> 从境外探测点扫 443，全红但本机正常 ≈ IP 被封
 - **证书验证**：`curl -sI https://your.domain/`（不带 -k）返回 200 即证书链正常
 - **续期演练**：`sudo certbot renew --dry-run`
+- **`$connection_upgrade` 的来源**：若这个 map 是写在别的站点文件里（如共用的
+  `sites-enabled/other-site`），停用那个站点会让 nginx 因变量未定义而**整机起不来**，
+  表现是 v2ray 进程健在但节点全挂。建议把 map 单独放 `conf.d/` 一份
+- **手机端连不上的定位顺序**：先 `curl -sI https://your.domain/` 确认 TLS 与 443 通，
+  再确认 UUID 没被多敲了 alterId 的 `-0`，最后才怀疑服务端
 
 ## 安全提醒
 
